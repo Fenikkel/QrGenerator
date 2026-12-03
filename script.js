@@ -672,10 +672,10 @@ function syncAlignmentControls() {
     && state.moduleColorCount === 1 && !randomAlignmentColors && !hasSeededFinder;
 }
 
-function getPatternPolygon(style, settings) {
+function getPatternPolygon(style, settings, seed = state.moduleSeed) {
   const rangeProperties = style === "blob" ? BLOB_RANGE_PROPERTIES : POLYGON_RANGE_PROPERTIES;
   const properties = Object.fromEntries(rangeProperties.map(([key]) => [key, settings[key]]));
-  if (style === "blob") return { geometry: getBlobGeometry(properties), properties };
+  if (style === "blob") return { geometry: getBlobGeometry(properties, seed), properties };
   const figure = style === "figure";
   properties.moduleFigure = settings.moduleFigure;
   if (!figure && settings.individualCorners) properties.moduleCornerRadii = settings.cornerRadii.slice(0, settings.moduleSides).map((corner) => corner.value);
@@ -693,7 +693,7 @@ function getFinderPolygon(markerIndex, part = "outer") {
   const settings = fixedTransform ? { ...polygon, ...FIXED_FINDER_POLYGON_TRANSFORM } : polygon;
   const color = finder[`${part}MarkerColor`];
   const cacheIndex = `${part}:${markerIndex}`;
-  const seed = wobbly || outerGooey || innerGooey || style === "blob" ? state.moduleSeed : null;
+  const seed = wobbly || outerGooey || innerGooey || style === "blob" ? getFinderSeed(markerIndex) : null;
   const cacheKey = JSON.stringify([style, settings, color, wobbly ?? outerGooey ?? innerGooey, seed]);
   if (finderPolygonCache.get(cacheIndex)?.key === cacheKey) return finderPolygonCache.get(cacheIndex).value;
   let shape;
@@ -701,16 +701,16 @@ function getFinderPolygon(markerIndex, part = "outer") {
     const guide = getRegularPolygonGeometry({ ...settings, moduleCornerRadius: 0 });
     const vertices = [guide.start, ...guide.segments.map(({ end }) => end)]
       .map((point) => point.map((value) => value * OUTER_FINDER_SIZE));
-    const random = (index, channel) => randomModuleFraction("gooeyContour", 0, index, channel);
+    const random = (index, channel) => randomModuleFraction("gooeyContour", 0, index, channel, seed);
     shape = { geometry: { loops: createGooeyPolygonLoops(vertices, outerGooey, random) }, properties: settings };
   } else if (innerGooey) {
-    const random = (zone, channel = 0) => randomModuleFraction("innerGooeyZones", channel, zone);
+    const random = (zone, channel = 0) => randomModuleFraction("innerGooeyZones", channel, zone, null, seed);
     const { contours } = createGooeyGridField(innerGooey, random, { zoneSize: 1 / 3, randomizePositions: true });
     shape = { geometry: { loops: contours }, properties: settings };
   } else if (wobbly) {
-    shape = { geometry: getWobblyPolygonGeometry(settings, wobbly), properties: settings };
+    shape = { geometry: getWobblyPolygonGeometry(settings, wobbly, seed), properties: settings };
   } else {
-    shape = getPatternPolygon(style, settings);
+    shape = getPatternPolygon(style, settings, seed);
   }
   const value = { ...shape, color };
   finderPolygonCache.set(cacheIndex, { key: cacheKey, value });
@@ -916,9 +916,9 @@ function hasRandomModuleProperties(style = state.moduleStyle) {
       || state.moduleSteps[key]?.enabled);
 }
 
-function randomModuleFraction(key, row, column, cornerIndex = null) {
+function randomModuleFraction(key, row, column, cornerIndex = null, seed = state.moduleSeed) {
   const salt = MODULE_RANDOM_PROPERTIES[key].salt ^ (cornerIndex === null ? 0 : Math.imul(cornerIndex + 1, 0x9e3779b1));
-  let hash = state.moduleSeed ^ salt ^ Math.imul(row + 1, 0x85ebca6b) ^ Math.imul(column + 1, 0xc2b2ae35);
+  let hash = seed ^ salt ^ Math.imul(row + 1, 0x85ebca6b) ^ Math.imul(column + 1, 0xc2b2ae35);
   hash = Math.imul(hash ^ (hash >>> 16), 0x7feb352d);
   hash = Math.imul(hash ^ (hash >>> 15), 0x846ca68b);
   hash = (hash ^ (hash >>> 16)) >>> 0;
@@ -1147,7 +1147,7 @@ function getRegularPolygonGeometry(properties = state) {
   return geometry;
 }
 
-function getWobblyPolygonGeometry(properties, { wobble, edgeBend, cornerRadius = 0 }) {
+function getWobblyPolygonGeometry(properties, { wobble, edgeBend, cornerRadius = 0 }, seed = state.moduleSeed) {
   if (wobble === 0 && edgeBend === 0) return getRegularPolygonGeometry({ ...properties, moduleCornerRadius: cornerRadius });
 
   const base = getRegularPolygonGeometry({ ...properties, moduleScale: 100, moduleCornerRadius: 0 });
@@ -1155,8 +1155,8 @@ function getWobblyPolygonGeometry(properties, { wobble, edgeBend, cornerRadius =
   const maxShift = wobble / 100 * .35 / OUTER_FINDER_SIZE;
   const maxBend = edgeBend / 100 * .25 / OUTER_FINDER_SIZE;
   const vertices = [base.start, ...base.segments.map(({ end }) => end)].map(([x, y], index) => {
-    const direction = Math.PI * 2 * randomModuleFraction("wobblyContour", index, 0);
-    const shift = maxShift * (.4 + .6 * randomModuleFraction("wobblyContour", index, 1));
+    const direction = Math.PI * 2 * randomModuleFraction("wobblyContour", index, 0, null, seed);
+    const shift = maxShift * (.4 + .6 * randomModuleFraction("wobblyContour", index, 1, null, seed));
     return [x + shift * Math.cos(direction), y + shift * Math.sin(direction)];
   });
   if (maxBend === 0 && cornerRadius === 0) {
@@ -1170,7 +1170,7 @@ function getWobblyPolygonGeometry(properties, { wobble, edgeBend, cornerRadius =
     const [nextX, nextY] = vertices[(index + 1) % vertices.length];
     const dx = nextX - x;
     const dy = nextY - y;
-    const bend = maxBend * (2 * randomModuleFraction("wobblyContour", index, 2) - 1);
+    const bend = maxBend * (2 * randomModuleFraction("wobblyContour", index, 2, null, seed) - 1);
     const offset = 4 * bend / Math.hypot(dx, dy);
     const pointAt = (t) => [x + dx * t - dy * offset * t * (1 - t), y + dy * t + dx * offset * t * (1 - t)];
     const tangentAt = (t) => [dx - dy * offset * (1 - 2 * t), dy + dx * offset * (1 - 2 * t)];
@@ -1484,13 +1484,13 @@ function fitModulePath(start, segments, size, { maxScale = Infinity } = {}) {
   };
 }
 
-function getBlobGeometry(properties) {
+function getBlobGeometry(properties, seed = state.moduleSeed) {
   const sides = properties.moduleSides;
   const noise = properties.moduleNoise / 100;
   const tension = properties.moduleSmooth / 100 * 1.34 / 6;
   const turn = Math.PI * 2 / sides;
   const initialAngle = -Math.PI / 2 + (sides % 2 === 0 ? Math.PI / sides : 0) + properties.moduleRotation % 360 * Math.PI / 180;
-  const samples = Array.from({ length: sides }, (_, index) => 2 * randomModuleFraction("moduleBlobContour", 0, 0, index) - 1);
+  const samples = Array.from({ length: sides }, (_, index) => 2 * randomModuleFraction("moduleBlobContour", 0, 0, index, seed) - 1);
   const radii = samples.map((sample, index) => {
     // Blend neighboring samples for a softer contour and keep each point away from the center.
     const softened = sample * .58 + (samples.at(index - 1) + samples[(index + 1) % sides]) * .21;
@@ -1638,6 +1638,11 @@ function moduleCommand(x, y, style) {
 
 function getFinderSettings(markerIndex = state.selectedFinderPattern) {
   return state.editFindersIndividually && state.finderPatterns ? state.finderPatterns[markerIndex] : state;
+}
+
+function getFinderSeed(markerIndex) {
+  if (!state.editFindersIndividually) return state.moduleSeed;
+  return (state.moduleSeed + Math.imul(markerIndex, 0x9e3779b9)) >>> 0;
 }
 
 function getAppearanceSettings(key) {
